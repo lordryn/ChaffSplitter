@@ -247,7 +247,7 @@
                                     <StackPanel>
                                         <WrapPanel VerticalAlignment="Center">
                                             <CheckBox x:Name="EnableSrsTelemetryCheck"
-                                                      Content="⚡ Native SRS Caller ID &amp; Frequency Telemetry (UDP :7082 · Zero Setup)"
+                                                      Content="⚡ Native SRS Caller ID &amp; Frequency Telemetry (UDP :7080/:7082 · Zero Setup)"
                                                       Foreground="#69DB7C"
                                                       FontWeight="SemiBold"
                                                       Margin="0,0,20,2"
@@ -261,7 +261,7 @@
                                                       Unchecked="SrsTelemetrySettings_Changed"/>
                                         </WrapPanel>
                                         <TextBlock x:Name="SrsTelemetryStatusText"
-                                                   Text="Listening on 127.0.0.1:7082 for SR-ClientRadio telemetry…"
+                                                   Text="Listening on 127.0.0.1:7080/7082 for SR-ClientRadio telemetry…"
                                                    FontFamily="Consolas"
                                                    FontSize="11"
                                                    Foreground="#66D9E8"
@@ -692,14 +692,14 @@
                                 <DockPanel LastChildFill="True">
                                     <CheckBox x:Name="Tab4SrsTelemetryCheck"
                                               DockPanel.Dock="Left"
-                                              Content="📡 SRS Local UDP (:7082)"
+                                              Content="📡 SRS Local UDP (:7080/:7082)"
                                               Foreground="#66D9E8"
                                               FontWeight="SemiBold"
                                               Margin="0,0,14,0"
                                               Checked="Tab4SrsTelemetryCheck_Changed"
                                               Unchecked="Tab4SrsTelemetryCheck_Changed"/>
                                     <TextBlock x:Name="Tab4SrsStatusText"
-                                               Text="Listening on 127.0.0.1:7082 for SR-ClientRadio telemetry…"
+                                               Text="Listening on 127.0.0.1:7080/7082 for SR-ClientRadio telemetry…"
                                                FontFamily="Consolas"
                                                FontSize="11"
                                                Foreground="#66D9E8"

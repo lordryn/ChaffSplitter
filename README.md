@@ -10,7 +10,7 @@
 - **100% Local GPU Speech-to-Text (`Whisper.net` Vulkan):** Runs Whisper locally on NVIDIA, AMD, or Intel Arc GPUs via Vulkan (with automatic CPU fallback) and streams live mid-sentence text (`1.75s` updates) before PTT is released.
 - **One-Click Tactical Ear-Cup Separation:** Route **SRS Left / Discord Right** (or vice-versa) directly in the Windows Audio Session Mixer (`IChannelAudioVolume`) and automatically restore stereo balance on exit.
 - **Native API Caller ID (Zero Voice Training):**
-  - **SRS Radio (`127.0.0.1:7082` UDP JSON):** Automatically reads the active transmitting pilot's callsign (`SentBy`) and radio/frequency (`[SRS·R1 251.0]`, `[SRS·R2 30.0]`, `[SRS·INT]`) directly from `SR-ClientRadio`'s built-in local EAM telemetry — **zero setup, zero OAuth, zero polling**.
+  - **SRS Radio (`127.0.0.1:7080` / `:7082` UDP JSON):** Automatically reads the active transmitting pilot's callsign (`SentBy`) and radio/frequency (`[SRS·R1 251.0]`, `[SRS·R2 30.0]`, `[SRS·INT]`) directly from `SR-ClientRadio`'s built-in local EAM telemetry — **zero setup, zero OAuth, zero polling**.
   - **Discord Local IPC (`\\.\pipe\discord-ipc`):** Optional local pipe connection for exact `[DISC]` speaker attribution by immutable Discord User ID (works while Discord is minimized).
 - **Split Chat & Dual-Box HUD:**
   - Keep fast-moving comms separated by **Channel (`SRS vs. Discord`)**, **Priority (`⚠ Command & Alerts vs. General`)**, or **Multi-Radio (`SRS Radio 1 vs. Radios 2–10 / Guard`)**.
@@ -25,7 +25,7 @@ ChaffSplitter is designed for security-conscious organizations:
 - **100% Offline Audio Processing:** Audio never leaves your machine. Whisper models are downloaded once directly from official HuggingFace `ggerganov/whisper.cpp` weights into `%LOCALAPPDATA%\ChaffSplitter\models\`.
 - **Zero Screen Scraping / Zero Cloud Telemetry:** There are no external backend servers, analytics, telemetry beacons, or UI Automation window scrapers.
 - **Strictly Local Loopback Interfaces:**
-  - SRS caller & frequency metadata is read passively from `SR-ClientRadio`'s standard localhost UDP datagram (`127.0.0.1:7082` with `SO_REUSEADDR` so Stream Deck / flight panels can share the port).
+  - SRS caller & frequency metadata is read passively from `SR-ClientRadio`'s standard localhost UDP datagrams (`127.0.0.1:7080` & `:7082` with `SO_REUSEADDR` so Stream Deck / flight panels can share the ports).
   - Optional Discord caller metadata uses Discord's official local desktop named pipe (`\\.\pipe\discord-ipc-0..9`) with OAuth2 PKCE (`S256`).
 - **Local Configuration Only:** Settings and squad rosters are stored locally in plain JSON under `%LOCALAPPDATA%\ChaffSplitter\`.
 

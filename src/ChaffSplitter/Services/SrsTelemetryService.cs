@@ -32,9 +32,9 @@ public readonly record struct SrsTransmissionAttribution(
 
 /// <summary>
 /// Zero-setup, zero-polling listener for SR-ClientRadio.exe's native localhost UDP JSON telemetry
-/// (OutgoingDCSUDPOther = 7082 / OutgoingDCSUDPInfo = 7080).
-/// Captures exact RadioReceivingState (SentBy callsign, LastReceivedAt ticks, ReceivedOn radio &amp; frequency)
-/// streamed every 200ms by SRS in EAM / DCS mode.
+/// (OutgoingDCSUDPInfo = 7080 &amp; OutgoingDCSUDPOther = 7082).
+/// Binding 7080 prevents Windows Winsock ICMP Port Unreachable (10054) from aborting SRS's single-UdpClient
+/// SendRadioUpdateToDCSAsync loop when DCS World isn't running, while 7082 acts as a parallel fallback.
 /// </summary>
 public sealed class SrsTelemetryService : IDisposable
 {
@@ -57,7 +57,13 @@ public sealed class SrsTelemetryService : IDisposable
     private readonly SrsRadioChannelSnapshot[] _radios = new SrsRadioChannelSnapshot[16];
 
     private CancellationTokenSource? _cts;
-    private UdpClient? _udpClient;
+    private const int SioUdpConnReset = -1744830452;
+
+    private readonly List<UdpClient> _udpClients = new();
+    private readonly object _dedupLock = new();
+    private int _lastPacketHash;
+    private int _lastPacketLen;
+    private long _lastPacketDedupTicks;
     private volatile bool _isEnabled = true;
     private volatile bool _disposed;
 
@@ -65,7 +71,7 @@ public sealed class SrsTelemetryService : IDisposable
     private string _localPilotName = string.Empty;
     private int _connectedClientsCount;
     private int _selectedRadioIndex = 1;
-    private int _boundPort = 7082;
+    private int _boundPort = 7080;
     private bool _sawNamedTransmission;
     private bool _sawAnonymousTransmission;
     private bool? _clientConfigShowsName;
@@ -102,10 +108,16 @@ public sealed class SrsTelemetryService : IDisposable
         var (portOther, portInfo, showNameFlag) = DiscoverSrsConfigSettings();
         _clientConfigShowsName = showNameFlag;
 
-        int[] candidatePorts = new[] { portOther, portInfo, 7082, 7080 }
+        // Bind portInfo (7080) FIRST plus portOther (7082): in SR-ClientRadio.exe, DCSRadioSyncHandler sends to
+        // OutgoingDCSUDPInfo (7080) before OutgoingDCSUDPOther (7082) on the same UdpClient. If nothing listens on 7080,
+        // Windows Winsock raises WSAECONNRESET (10054) and aborts the 7082 send!
+        int[] candidatePorts = new[] { portInfo, portOther, 7080, 7082 }
             .Where(p => p is > 0 and < 65536)
             .Distinct()
             .ToArray();
+
+        var boundPorts = new List<int>();
+        var readerTasks = new List<Task>();
 
         while (!token.IsCancellationRequested && !_disposed)
         {
@@ -113,55 +125,53 @@ public sealed class SrsTelemetryService : IDisposable
             {
                 if (!_isEnabled)
                 {
-                    CloseSocket();
+                    if (_udpClients.Count > 0)
+                    {
+                        CloseSockets();
+                        boundPorts.Clear();
+                        readerTasks.Clear();
+                    }
                     EmitStatusThrottled("SRS Native Telemetry paused.", false, force: true);
                     await Task.Delay(1000, token).ConfigureAwait(false);
                     continue;
                 }
 
-                if (_udpClient == null)
+                if (_udpClients.Count == 0)
                 {
+                    boundPorts.Clear();
+                    readerTasks.Clear();
+
                     foreach (int port in candidatePorts)
                     {
-                        if (TryBindSharedLoopbackUdp(port, out var client))
+                        if (TryBindSharedLoopbackUdp(port, out var client) && client != null)
                         {
-                            _udpClient = client;
-                            _boundPort = port;
-                            EmitStatusThrottled($"Listening on 127.0.0.1:{port} for SR-ClientRadio telemetry…", false, force: true);
-                            break;
+                            _udpClients.Add(client);
+                            boundPorts.Add(port);
+                            readerTasks.Add(ReceiveSocketLoopAsync(client, port, token));
                         }
                     }
 
-                    if (_udpClient == null)
+                    if (_udpClients.Count == 0)
                     {
-                        EmitStatusThrottled("SRS UDP telemetry port busy — retrying…", false, force: false);
+                        EmitStatusThrottled("SRS UDP telemetry ports (7080/7082) busy — retrying…", false, force: false);
                         await Task.Delay(3000, token).ConfigureAwait(false);
                         continue;
                     }
+
+                    _boundPort = boundPorts[0];
+                    string portsLabel = string.Join("/", boundPorts);
+                    EmitStatusThrottled($"Listening on 127.0.0.1:{portsLabel} for SR-ClientRadio telemetry…", false, force: true);
                 }
 
-                using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(token);
-                var receiveTask = _udpClient.ReceiveAsync(token).AsTask();
-                var completed = await Task.WhenAny(receiveTask, Task.Delay(4000, timeoutCts.Token)).ConfigureAwait(false);
-                timeoutCts.Cancel();
+                await Task.Delay(3000, token).ConfigureAwait(false);
 
-                if (completed != receiveTask)
+                if (!IsReceivingTelemetry)
                 {
-                    // Check if telemetry went stale (e.g. SRS disconnected from server)
-                    if (!IsReceivingTelemetry)
-                    {
-                        EmitStatusThrottled(
-                            $"SRS UDP :{_boundPort} ready · Connect SR-ClientRadio to an SRS server (EAM) for live ID",
-                            false,
-                            force: false);
-                    }
-                    continue;
-                }
-
-                UdpReceiveResult pkt = await receiveTask.ConfigureAwait(false);
-                if (pkt.Buffer is { Length: > 2 })
-                {
-                    ProcessCombinedRadioStateJson(pkt.Buffer, DateTime.Now);
+                    string portsLabel = boundPorts.Count > 0 ? string.Join("/", boundPorts) : _boundPort.ToString();
+                    EmitStatusThrottled(
+                        $"SRS UDP :{portsLabel} ready · Connect SR-ClientRadio to an SRS server (EAM) for live ID",
+                        false,
+                        force: false);
                 }
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested)
@@ -170,12 +180,72 @@ public sealed class SrsTelemetryService : IDisposable
             }
             catch
             {
-                CloseSocket();
+                CloseSockets();
+                boundPorts.Clear();
+                readerTasks.Clear();
                 try { await Task.Delay(1500, token).ConfigureAwait(false); } catch { break; }
             }
         }
 
-        CloseSocket();
+        CloseSockets();
+    }
+
+    private async Task ReceiveSocketLoopAsync(UdpClient client, int port, CancellationToken token)
+    {
+        while (!token.IsCancellationRequested && !_disposed && _isEnabled)
+        {
+            try
+            {
+                UdpReceiveResult pkt = await client.ReceiveAsync(token).ConfigureAwait(false);
+                var buf = pkt.Buffer;
+                if (buf is not { Length: > 2 })
+                    continue;
+
+                long nowTicks = Environment.TickCount64;
+                if (IsDuplicateDatagram(buf, nowTicks))
+                    continue;
+
+                _boundPort = port;
+                ProcessCombinedRadioStateJson(buf, DateTime.Now);
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested)
+            {
+                break;
+            }
+            catch (ObjectDisposedException)
+            {
+                break;
+            }
+            catch (SocketException)
+            {
+                try { await Task.Delay(150, token).ConfigureAwait(false); } catch { break; }
+            }
+            catch
+            {
+                try { await Task.Delay(150, token).ConfigureAwait(false); } catch { break; }
+            }
+        }
+    }
+
+    private bool IsDuplicateDatagram(byte[] buf, long nowMs)
+    {
+        var hc = new HashCode();
+        hc.Add(buf.Length);
+        int step = Math.Max(1, buf.Length / 64);
+        for (int i = 0; i < buf.Length; i += step)
+            hc.Add(buf[i]);
+        int hash = hc.ToHashCode();
+
+        lock (_dedupLock)
+        {
+            if (buf.Length == _lastPacketLen && hash == _lastPacketHash && (nowMs - _lastPacketDedupTicks) < 85)
+                return true;
+
+            _lastPacketLen = buf.Length;
+            _lastPacketHash = hash;
+            _lastPacketDedupTicks = nowMs;
+            return false;
+        }
     }
 
     private static bool TryBindSharedLoopbackUdp(int port, out UdpClient? client)
@@ -186,6 +256,12 @@ public sealed class SrsTelemetryService : IDisposable
             var u = new UdpClient();
             u.Client.ExclusiveAddressUse = false;
             u.Client.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, true);
+            try
+            {
+                // Suppress Windows Winsock WSAECONNRESET (10054) on loopback UDP sockets
+                u.Client.IOControl((IOControlCode)SioUdpConnReset, new byte[] { 0, 0, 0, 0 }, null);
+            }
+            catch { }
             u.Client.Bind(new IPEndPoint(IPAddress.Loopback, port));
             client = u;
             return true;
@@ -406,7 +482,7 @@ public sealed class SrsTelemetryService : IDisposable
 
                                 if (!string.IsNullOrEmpty(sentBy))
                                     _sawNamedTransmission = true;
-                                else if (isReceiving)
+                                else
                                     _sawAnonymousTransmission = true;
 
                                 var snap = _radios[safeIdx];
@@ -588,14 +664,16 @@ public sealed class SrsTelemetryService : IDisposable
                     IsSecondaryGuard: false);
             }
 
+            int fallbackIdx = Math.Clamp(_selectedRadioIndex, 0, _radios.Length - 1);
+            var fallbackSnap = _radios[fallbackIdx];
             return new SrsTransmissionAttribution(
                 HasTelemetry: true,
                 TransmitterCallsign: null,
                 OverlapSummary: null,
                 IsPureSolo: false,
-                RadioIndex: _selectedRadioIndex,
-                RadioName: string.Empty,
-                FrequencyMHzText: string.Empty,
+                RadioIndex: fallbackIdx,
+                RadioName: fallbackSnap.Name,
+                FrequencyMHzText: FormatFrequencyMHz(fallbackIdx, fallbackSnap.FrequencyHz),
                 IsSecondaryGuard: false);
         }
 
@@ -680,12 +758,12 @@ public sealed class SrsTelemetryService : IDisposable
     {
         string pilot = string.IsNullOrWhiteSpace(_localPilotName) ? "Connected" : _localPilotName;
         string nameMode = _clientConfigShowsName == false
-            ? "Client 'Show Transmitter Name' OFF in SRS"
+            ? "Client 'Show Transmitter Name' OFF in SRS General Settings"
             : (_sawNamedTransmission
-                ? "Native Caller ID Active"
+                ? "Native Caller ID & Freq Active"
                 : (_sawAnonymousTransmission
-                    ? "Server hides Caller ID → Voice ID Active"
-                    : "Ready for RX"));
+                    ? "Radio/Freq Active · Enable 'Show Transmitter Name' on SRS Server for Callsigns"
+                    : "Radio/Freq Ready · Waiting for RX"));
 
         string text = $"⚡ SRS UDP :{_boundPort} ({pilot} · {_connectedClientsCount} online) · {nameMode}";
         EmitStatusThrottled(text, true, force: false);
@@ -714,18 +792,21 @@ public sealed class SrsTelemetryService : IDisposable
         _selfTxIntervals.RemoveAll(iv => iv.EndLocal < cutoff);
     }
 
-    private void CloseSocket()
+    private void CloseSockets()
     {
-        try { _udpClient?.Close(); } catch { }
-        try { _udpClient?.Dispose(); } catch { }
-        _udpClient = null;
+        foreach (var c in _udpClients)
+        {
+            try { c.Close(); } catch { }
+            try { c.Dispose(); } catch { }
+        }
+        _udpClients.Clear();
     }
 
     public void Dispose()
     {
         _disposed = true;
         try { _cts?.Cancel(); } catch { }
-        CloseSocket();
+        CloseSockets();
         try { _cts?.Dispose(); } catch { }
     }
 }
