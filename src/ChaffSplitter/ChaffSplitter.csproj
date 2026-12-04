@@ -1,0 +1,32 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <UseWPF>true</UseWPF>
+    <PlatformTarget>x64</PlatformTarget>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <AssemblyName>ChaffSplitter</AssemblyName>
+    <RootNamespace>ChaffSplitter</RootNamespace>
+    <Version>2.0.0</Version>
+    <Title>ChaffSplitter — Tactical Comms HUD &amp; Ear-Cup Splitter</Title>
+    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="NAudio" Version="2.2.1" />
+    <PackageReference Include="Whisper.net" Version="1.9.1" />
+    <PackageReference Include="Whisper.net.Runtime" Version="1.9.1" GeneratePathProperty="true" />
+    <PackageReference Include="Whisper.net.Runtime.Vulkan" Version="1.9.1" GeneratePathProperty="true" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="$(PkgWhisper_net_Runtime)\build\win-x64\*.dll"
+                      LogicalName="WhisperNativeCpu.%(Filename)%(Extension)" />
+    <EmbeddedResource Include="$(PkgWhisper_net_Runtime_Vulkan)\build\win-x64\*.dll"
+                      LogicalName="WhisperNativeVulkan.%(Filename)%(Extension)" />
+  </ItemGroup>
+
+</Project>

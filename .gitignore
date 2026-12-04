@@ -1,0 +1,20 @@
+# Build & IDE outputs
+[Bb]in/
+[Oo]bj/
+dist/
+publish/
+.vs/
+.idea/
+.vscode/
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+*.pdb
+
+# Local user tokens / scratch
+*token*.json
+*.part
+*.log
+Thumbs.db
+.DS_Store
