@@ -95,33 +95,41 @@ public sealed class AudioPipelineChannel : IDisposable
 
         try
         {
-            // Windows VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK only taps the Default Multimedia endpoint!
-            // If this app renders to a non-default endpoint (e.g. Discord -> Astro A50 Voice while Default is VB-Cable),
-            // automatically tap that exact endpoint gated by the target process's WASAPI session meter!
-            if (target.Mode == CaptureSourceMode.ProcessLoopback &&
-                !string.IsNullOrEmpty(target.ActiveSessionDeviceId) &&
-                !target.IsOnDefaultMultimediaEndpoint)
+            if (target.Mode == CaptureSourceMode.ProcessLoopback)
             {
-                using var enumerator = new MMDeviceEnumerator();
-                var targetDevice = enumerator.GetDevice(target.ActiveSessionDeviceId);
-                _sessionGateDevice = targetDevice;
-                _sessionGateProcessName = target.ProcessName;
-                _sessionGateTargetPid = target.ProcessId;
-                RefreshGatedSessions();
-                var loopback = new WasapiLoopbackCapture(targetDevice);
-                HookDeviceCapture(loopback, useProcessSessionGate: true);
-                loopback.StartRecording();
-                IsRunning = true;
-                StatusChanged?.Invoke($"Capturing {target.ProcessName}.exe via {target.ActiveSessionDeviceName}");
-            }
-            else if (target.Mode == CaptureSourceMode.ProcessLoopback)
-            {
-                _processCapture = new ProcessLoopbackCapture(target.ProcessId);
-                _processCapture.SamplesAvailable += OnSamples16k;
-                _processCapture.CaptureError += err => StatusChanged?.Invoke($"Capture stopped: {err}");
-                await _processCapture.StartAsync().ConfigureAwait(false);
-                IsRunning = true;
-                StatusChanged?.Invoke($"Capturing {target.ProcessName}.exe (PID {target.ProcessId})");
+                try
+                {
+                    // Always use kernel-isolated WASAPI Process Loopback (VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK +
+                    // IncludeTargetProcessTree): captures ONLY the target process tree across ALL endpoints
+                    // (Default Multimedia, Default Communications / A50 Voice, and custom devices) with zero cross-bleed
+                    // when SRS and Discord speak simultaneously on the same headset.
+                    _processCapture = new ProcessLoopbackCapture(target.ProcessId);
+                    _processCapture.SamplesAvailable += OnSamples16k;
+                    _processCapture.CaptureError += err => StatusChanged?.Invoke($"Capture stopped: {err}");
+                    await _processCapture.StartAsync().ConfigureAwait(false);
+                    IsRunning = true;
+                    string devSuffix = !string.IsNullOrWhiteSpace(target.ActiveSessionDeviceName)
+                        ? $" · {target.ActiveSessionDeviceName}"
+                        : string.Empty;
+                    StatusChanged?.Invoke($"Isolated capture: {target.ProcessName}.exe (PID {target.ProcessId}){devSuffix}");
+                }
+                catch when (!string.IsNullOrEmpty(target.ActiveSessionDeviceId))
+                {
+                    // Legacy fallback ONLY if ActivateAudioInterfaceAsync is unsupported (older pre-20348 Windows 10)
+                    _processCapture?.Dispose();
+                    _processCapture = null;
+                    using var enumerator = new MMDeviceEnumerator();
+                    var targetDevice = enumerator.GetDevice(target.ActiveSessionDeviceId);
+                    _sessionGateDevice = targetDevice;
+                    _sessionGateProcessName = target.ProcessName;
+                    _sessionGateTargetPid = target.ProcessId;
+                    RefreshGatedSessions();
+                    var loopback = new WasapiLoopbackCapture(targetDevice);
+                    HookDeviceCapture(loopback, useProcessSessionGate: true);
+                    loopback.StartRecording();
+                    IsRunning = true;
+                    StatusChanged?.Invoke($"Legacy capture: {target.ProcessName}.exe via {target.ActiveSessionDeviceName}");
+                }
             }
             else if (target.Mode == CaptureSourceMode.SystemOutputLoopback)
             {

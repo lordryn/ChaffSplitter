@@ -10,7 +10,7 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <AssemblyName>ChaffSplitter</AssemblyName>
     <RootNamespace>ChaffSplitter</RootNamespace>
-    <Version>2.0.1</Version>
+    <Version>2.0.2</Version>
     <Title>ChaffSplitter — Tactical Comms HUD &amp; Ear-Cup Splitter</Title>
     <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
   </PropertyGroup>

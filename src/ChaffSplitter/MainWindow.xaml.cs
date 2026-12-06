@@ -385,7 +385,9 @@ public partial class MainWindow : Window
             var sMatch = _discoveredTargets.FirstOrDefault(t =>
                 t.Mode == CaptureSourceMode.ProcessLoopback &&
                 t.ProcessName.Contains(s.SecondaryProcessPattern, StringComparison.OrdinalIgnoreCase));
-            SecondaryTargetCombo.SelectedItem = sMatch ?? _discoveredTargets.Skip(1).FirstOrDefault() ?? _discoveredTargets.FirstOrDefault();
+            SecondaryTargetCombo.SelectedItem = sMatch
+                ?? _discoveredTargets.FirstOrDefault(t => !ReferenceEquals(t, PrimaryTargetCombo.SelectedItem))
+                ?? _discoveredTargets.FirstOrDefault();
         }
         finally
         {
@@ -459,13 +461,17 @@ public partial class MainWindow : Window
         int? curPrimaryPid = _primaryPipeline.IsRunning && _primaryPipeline.CurrentTarget is { Mode: CaptureSourceMode.ProcessLoopback } cp
             ? cp.ProcessId
             : null;
+        int? curSecondaryPid = _secondaryPipeline.IsRunning && _secondaryPipeline.CurrentTarget is { Mode: CaptureSourceMode.ProcessLoopback } cs
+            ? cs.ProcessId
+            : null;
 
-        var (srsMatch, freshDisc, primaryPidAlive) = await Task.Run(() =>
+        var (srsMatch, freshDisc, primaryPidAlive, secondaryPidAlive) = await Task.Run(() =>
         {
             var pMatch = checkPrimary ? _panService.FindBestProcessMatch(primaryPattern) : null;
             var sMatch = checkSecondary ? _panService.FindBestProcessMatch(secondaryPattern) : null;
             bool pAlive = curPrimaryPid.HasValue && IsPidRunning(curPrimaryPid.Value);
-            return (pMatch, sMatch, pAlive);
+            bool sAlive = curSecondaryPid.HasValue && IsPidRunning(curSecondaryPid.Value);
+            return (pMatch, sMatch, pAlive, sAlive);
         });
 
         if (checkPrimary)
@@ -473,9 +479,7 @@ public partial class MainWindow : Window
             bool stillAlive = _primaryPipeline.IsRunning &&
                               _primaryPipeline.CurrentTarget is { Mode: CaptureSourceMode.ProcessLoopback } cur &&
                               primaryPidAlive &&
-                              (srsMatch == null ||
-                               (cur.IsOnDefaultMultimediaEndpoint == srsMatch.IsOnDefaultMultimediaEndpoint &&
-                                cur.ActiveSessionDeviceId == srsMatch.ActiveSessionDeviceId));
+                              (srsMatch == null || cur.ProcessId == srsMatch.ProcessId);
 
             if (!stillAlive)
             {
@@ -484,8 +488,10 @@ public partial class MainWindow : Window
                     await _primaryPipeline.StartAsync(srsMatch);
                     PrimaryStartStopBtn.Content = "Stop Capture";
                 }
-                else if (!_primaryPipeline.IsRunning)
+                else
                 {
+                    if (_primaryPipeline.IsRunning)
+                        _primaryPipeline.Stop();
                     PrimaryStatusText.Text = $"Waiting for {s.PrimaryProcessPattern}.exe… (launch SRS anytime)";
                     PrimaryStartStopBtn.Content = "Attach Selected";
                 }
@@ -494,22 +500,30 @@ public partial class MainWindow : Window
 
         if (checkSecondary)
         {
-            bool needRestartSecondary = !_secondaryPipeline.IsRunning;
-
+            // Respect explicit manual non-process capture (e.g. a dedicated hardware input/output device)
             if (_secondaryPipeline.IsRunning &&
-                freshDisc != null &&
-                _secondaryPipeline.CurrentTarget is { Mode: CaptureSourceMode.ProcessLoopback } curSec &&
-                (curSec.IsOnDefaultMultimediaEndpoint != freshDisc.IsOnDefaultMultimediaEndpoint ||
-                 curSec.ActiveSessionDeviceId != freshDisc.ActiveSessionDeviceId))
+                _secondaryPipeline.CurrentTarget is { Mode: not CaptureSourceMode.ProcessLoopback })
             {
-                needRestartSecondary = true;
+                return;
             }
 
-            if (needRestartSecondary)
+            bool secStillAlive = _secondaryPipeline.IsRunning &&
+                                 _secondaryPipeline.CurrentTarget is { Mode: CaptureSourceMode.ProcessLoopback } curSec &&
+                                 secondaryPidAlive &&
+                                 (freshDisc == null || curSec.ProcessId == freshDisc.ProcessId);
+
+            if (!secStillAlive)
             {
-                var target = freshDisc ?? (SecondaryTargetCombo.SelectedItem as AudioTargetInfo);
-                if (target != null)
-                    await _secondaryPipeline.StartAsync(target);
+                if (freshDisc != null)
+                {
+                    await _secondaryPipeline.StartAsync(freshDisc);
+                }
+                else
+                {
+                    if (_secondaryPipeline.IsRunning)
+                        _secondaryPipeline.Stop();
+                    SecondaryStatusText.Text = $"Waiting for {s.SecondaryProcessPattern}.exe… (launch Discord anytime)";
+                }
             }
         }
         else if (_secondaryPipeline.IsRunning)

@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using ChaffSplitter.Models;
 using NAudio.CoreAudioApi;
 using NAudio.CoreAudioApi.Interfaces;
@@ -101,9 +102,32 @@ public sealed class AudioSessionPanService
         catch { }
 
         int selfPid = Environment.ProcessId;
+        var parentByPid = CaptureParentPidMap();
+        var pidsByName = new Dictionary<string, HashSet<int>>(StringComparer.OrdinalIgnoreCase);
+        var procsList = Process.GetProcesses();
+
+        foreach (var p in procsList)
+        {
+            try
+            {
+                if (p.Id <= 4 || p.Id == selfPid)
+                    continue;
+                string pName = p.ProcessName;
+                if (IsIgnoredSystemProcess(pName))
+                    continue;
+                if (!pidsByName.TryGetValue(pName, out var set))
+                {
+                    set = new HashSet<int>();
+                    pidsByName[pName] = set;
+                }
+                set.Add(p.Id);
+            }
+            catch { }
+        }
+
         var byProcessName = new Dictionary<string, AudioTargetInfo>(StringComparer.OrdinalIgnoreCase);
 
-        foreach (var proc in Process.GetProcesses())
+        foreach (var proc in procsList)
         {
             try
             {
@@ -118,7 +142,6 @@ public sealed class AudioSessionPanService
                 sessionByName.TryGetValue(name, out var familySess);
                 var sess = directSess ?? familySess;
 
-                bool hasDirectActive = directSess is { IsActiveState: true };
                 bool hasAnySession = sess != null;
                 string title = SafeGetWindowTitle(proc);
                 bool isKnownComms = IsKnownCommsProcess(name);
@@ -126,10 +149,14 @@ public sealed class AudioSessionPanService
                 if (!hasAnySession && string.IsNullOrWhiteSpace(title) && !isKnownComms)
                     continue;
 
+                int rootPid = pidsByName.TryGetValue(name, out var familySet)
+                    ? ResolveBestFamilyRootPid(familySet, sess?.Pid ?? proc.Id, parentByPid)
+                    : proc.Id;
+
                 var candidate = new AudioTargetInfo
                 {
                     Mode = CaptureSourceMode.ProcessLoopback,
-                    ProcessId = proc.Id,
+                    ProcessId = rootPid,
                     ProcessName = name,
                     WindowTitle = title,
                     HasActiveAudioSession = sess?.IsActiveState ?? false,
@@ -143,20 +170,9 @@ public sealed class AudioSessionPanService
                 {
                     byProcessName[name] = candidate;
                 }
-                else
+                else if (string.IsNullOrWhiteSpace(existing.WindowTitle) && !string.IsNullOrWhiteSpace(candidate.WindowTitle))
                 {
-                    bool existingDirectActive = sessionByPid.TryGetValue(existing.ProcessId, out var exS) && exS.IsActiveState;
-                    // Prefer the exact PID owning the active WASAPI audio session FIRST, then main window, then lowest PID
-                    bool candidateBetter =
-                        (hasDirectActive && !existingDirectActive) ||
-                        (hasDirectActive == existingDirectActive &&
-                         !string.IsNullOrWhiteSpace(candidate.WindowTitle) && string.IsNullOrWhiteSpace(existing.WindowTitle)) ||
-                        (hasDirectActive == existingDirectActive &&
-                         string.IsNullOrWhiteSpace(candidate.WindowTitle) == string.IsNullOrWhiteSpace(existing.WindowTitle) &&
-                         candidate.ProcessId < existing.ProcessId);
-
-                    if (candidateBetter)
-                        byProcessName[name] = candidate;
+                    byProcessName[name] = candidate;
                 }
             }
             catch { }
@@ -263,7 +279,11 @@ public sealed class AudioSessionPanService
         }
         catch { }
 
-        int chosenPid = bestSess?.Pid ?? fallbackPid;
+        // Always resolve to the root ancestor PID of the target executable (critical for multi-process apps
+        // like Discord.exe where the root browser PID spawns separate child AudioService & Renderer PIDs so
+        // ProcessLoopbackMode.IncludeTargetProcessTree captures the entire voice subprocess tree cleanly).
+        var parentMap = CaptureParentPidMap();
+        int chosenPid = ResolveBestFamilyRootPid(candidatePids, bestSess?.Pid ?? fallbackPid, parentMap);
         return new AudioTargetInfo
         {
             Mode = CaptureSourceMode.ProcessLoopback,
@@ -434,5 +454,112 @@ public sealed class AudioSessionPanService
     {
         try { return proc.MainWindowTitle ?? string.Empty; }
         catch { return string.Empty; }
+    }
+
+    // === Fast Win32 Toolhelp32 Parent-Tree Lookup (~0.2ms, zero WMI overhead) ===
+
+    private const uint TH32CS_SNAPPROCESS = 0x00000002;
+    private static readonly IntPtr InvalidHandleValue = new(-1);
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct PROCESSENTRY32W
+    {
+        public uint dwSize;
+        public uint cntUsage;
+        public uint th32ProcessID;
+        public IntPtr th32DefaultHeapID;
+        public uint th32ModuleID;
+        public uint cntThreads;
+        public uint th32ParentProcessID;
+        public int pcPriClassBase;
+        public uint dwFlags;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)]
+        public string szExeFile;
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern IntPtr CreateToolhelp32Snapshot(uint dwFlags, uint th32ProcessID);
+
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    private static extern bool Process32FirstW(IntPtr hSnapshot, ref PROCESSENTRY32W lppe);
+
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    private static extern bool Process32NextW(IntPtr hSnapshot, ref PROCESSENTRY32W lppe);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool CloseHandle(IntPtr hObject);
+
+    private static Dictionary<int, int> CaptureParentPidMap()
+    {
+        var map = new Dictionary<int, int>(256);
+        IntPtr snap = IntPtr.Zero;
+        try
+        {
+            snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+            if (snap == IntPtr.Zero || snap == InvalidHandleValue)
+                return map;
+
+            var entry = new PROCESSENTRY32W { dwSize = (uint)Marshal.SizeOf<PROCESSENTRY32W>() };
+            if (Process32FirstW(snap, ref entry))
+            {
+                do
+                {
+                    map[(int)entry.th32ProcessID] = (int)entry.th32ParentProcessID;
+                } while (Process32NextW(snap, ref entry));
+            }
+        }
+        catch { }
+        finally
+        {
+            if (snap != IntPtr.Zero && snap != InvalidHandleValue)
+                CloseHandle(snap);
+        }
+
+        return map;
+    }
+
+    private static int ClimbToFamilyRoot(int startPid, HashSet<int> familyPids, Dictionary<int, int> parentByPid)
+    {
+        int cur = startPid;
+        var visited = new HashSet<int> { cur };
+        while (parentByPid.TryGetValue(cur, out int parent) &&
+               parent > 4 &&
+               familyPids.Contains(parent) &&
+               visited.Add(parent))
+        {
+            cur = parent;
+        }
+        return cur;
+    }
+
+    private static int ResolveBestFamilyRootPid(
+        HashSet<int> familyPids,
+        int preferredSeedPid,
+        Dictionary<int, int> parentByPid)
+    {
+        if (familyPids.Count == 0)
+            return preferredSeedPid;
+        if (familyPids.Count == 1)
+            return familyPids.First();
+
+        // Group family members by their top-most same-executable root PID and pick the root with the
+        // largest process subtree (breaking ties in favor of the active audio session's root).
+        int preferredRoot = preferredSeedPid > 0 && familyPids.Contains(preferredSeedPid)
+            ? ClimbToFamilyRoot(preferredSeedPid, familyPids, parentByPid)
+            : 0;
+
+        var subtreeCounts = new Dictionary<int, int>();
+        foreach (int pid in familyPids)
+        {
+            int root = ClimbToFamilyRoot(pid, familyPids, parentByPid);
+            subtreeCounts[root] = subtreeCounts.GetValueOrDefault(root, 0) + 1;
+        }
+
+        return subtreeCounts
+            .OrderByDescending(kv => kv.Value)
+            .ThenByDescending(kv => kv.Key == preferredRoot)
+            .ThenBy(kv => kv.Key)
+            .First()
+            .Key;
     }
 }
