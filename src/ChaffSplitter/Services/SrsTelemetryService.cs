@@ -60,6 +60,7 @@ public sealed class SrsTelemetryService : IDisposable
     private const int SioUdpConnReset = -1744830452;
 
     private readonly List<UdpClient> _udpClients = new();
+    private readonly object _socketsLock = new();
     private readonly object _dedupLock = new();
     private int _lastPacketHash;
     private int _lastPacketLen;
@@ -125,7 +126,7 @@ public sealed class SrsTelemetryService : IDisposable
             {
                 if (!_isEnabled)
                 {
-                    if (_udpClients.Count > 0)
+                    if (HasOpenSockets())
                     {
                         CloseSockets();
                         boundPorts.Clear();
@@ -136,22 +137,33 @@ public sealed class SrsTelemetryService : IDisposable
                     continue;
                 }
 
-                if (_udpClients.Count == 0)
+                if (!HasOpenSockets())
                 {
                     boundPorts.Clear();
                     readerTasks.Clear();
 
                     foreach (int port in candidatePorts)
                     {
+                        if (_disposed || token.IsCancellationRequested)
+                            break;
+
                         if (TryBindSharedLoopbackUdp(port, out var client) && client != null)
                         {
-                            _udpClients.Add(client);
+                            lock (_socketsLock)
+                            {
+                                if (_disposed)
+                                {
+                                    try { client.Dispose(); } catch { }
+                                    break;
+                                }
+                                _udpClients.Add(client);
+                            }
                             boundPorts.Add(port);
                             readerTasks.Add(ReceiveSocketLoopAsync(client, port, token));
                         }
                     }
 
-                    if (_udpClients.Count == 0)
+                    if (!HasOpenSockets())
                     {
                         EmitStatusThrottled("SRS UDP telemetry ports (7080/7082) busy — retrying…", false, force: false);
                         await Task.Delay(3000, token).ConfigureAwait(false);
@@ -792,14 +804,28 @@ public sealed class SrsTelemetryService : IDisposable
         _selfTxIntervals.RemoveAll(iv => iv.EndLocal < cutoff);
     }
 
+    private bool HasOpenSockets()
+    {
+        lock (_socketsLock)
+        {
+            return _udpClients.Count > 0;
+        }
+    }
+
     private void CloseSockets()
     {
-        foreach (var c in _udpClients)
+        UdpClient[] snapshot;
+        lock (_socketsLock)
+        {
+            snapshot = _udpClients.ToArray();
+            _udpClients.Clear();
+        }
+
+        foreach (var c in snapshot)
         {
             try { c.Close(); } catch { }
             try { c.Dispose(); } catch { }
         }
-        _udpClients.Clear();
     }
 
     public void Dispose()

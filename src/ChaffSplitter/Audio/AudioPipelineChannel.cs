@@ -471,10 +471,10 @@ public sealed class AudioPipelineChannel : IDisposable
         _hpPrevOut = 0;
     }
 
-    public void Stop()
+    public void Stop(bool flushPending = true)
     {
         IsRunning = false;
-        if (_inSpeech && _activeBuffer.Count >= MinSpeechSamples)
+        if (flushPending && _inSpeech && _activeBuffer.Count >= MinSpeechSamples)
         {
             FlushSegment();
         }
@@ -512,6 +512,6 @@ public sealed class AudioPipelineChannel : IDisposable
 
     public void Dispose()
     {
-        Stop();
+        Stop(flushPending: false);
     }
 }

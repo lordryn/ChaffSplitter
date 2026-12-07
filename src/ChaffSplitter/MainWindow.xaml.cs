@@ -1434,23 +1434,55 @@ public partial class MainWindow : Window
         }
     }
 
-    protected override void OnClosing(CancelEventArgs e)
+    private bool _shutdownCompleted;
+    private bool _shutdownInProgress;
+
+    protected override async void OnClosing(CancelEventArgs e)
     {
-        _watchdogTimer?.Stop();
-        _hotkeyManager.Dispose();
-        _primaryPipeline.Dispose();
-        _secondaryPipeline.Dispose();
+        if (_shutdownCompleted)
+        {
+            base.OnClosing(e);
+            return;
+        }
+
+        // Hide all windows immediately (0ms perceived close, no black frame) while asynchronously
+        // awaiting WhisperProcessor.DisposeAsync() so active GPU inference finishes without throwing.
+        e.Cancel = true;
+        if (_shutdownInProgress)
+            return;
+        _shutdownInProgress = true;
+
+        try { Hide(); } catch { }
+        try { _secondaryOverlayWindow?.Close(); } catch { }
+        try { _overlayWindow?.Close(); } catch { }
+
+        try { _watchdogTimer?.Stop(); } catch { }
+        try { _hotkeyManager.Dispose(); } catch { }
+        try { _primaryPipeline.Dispose(); } catch { }
+        try { _secondaryPipeline.Dispose(); } catch { }
 
         if (_settingsService.Current.RestoreAudioBalanceOnExit)
         {
-            _panService.RestoreAllTouchedSessions();
+            try { _panService.RestoreAllTouchedSessions(); } catch { }
         }
 
-        _whisperService.Dispose();
-        _discordIpc.Dispose();
-        _srsTelemetry.Dispose();
-        _secondaryOverlayWindow?.Close();
-        _overlayWindow?.Close();
-        base.OnClosing(e);
+        try { _discordIpc.Dispose(); } catch { }
+        try { _srsTelemetry.Dispose(); } catch { }
+
+        try
+        {
+            await _whisperService.DisposeAsync();
+        }
+        catch { }
+
+        _shutdownCompleted = true;
+        try
+        {
+            Application.Current?.Shutdown();
+        }
+        catch
+        {
+            Close();
+        }
     }
 }

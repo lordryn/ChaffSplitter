@@ -16,7 +16,7 @@ using Whisper.net.LibraryLoader;
 
 namespace ChaffSplitter.Transcription;
 
-public sealed class WhisperService : IDisposable
+public sealed class WhisperService : IDisposable, IAsyncDisposable
 {
     private const string EmbeddedCpuPrefix = "WhisperNativeCpu.";
     private const string EmbeddedVulkanPrefix = "WhisperNativeVulkan.";
@@ -51,6 +51,7 @@ public sealed class WhisperService : IDisposable
 
     private CancellationTokenSource? _workerCts;
     private Task? _workerTask;
+    private volatile bool _disposed;
 
     public ChannelWriter<SpeechSegment> QueueWriter => _queue.Writer;
     public bool IsModelReady => _processor != null;
@@ -150,9 +151,15 @@ public sealed class WhisperService : IDisposable
 
     public async Task EnsureModelLoadedAsync(WhisperModelTier tier, bool preferGpu, string tacticalPrompt, CancellationToken token = default)
     {
+        if (_disposed)
+            return;
+
         await _modelLock.WaitAsync(token).ConfigureAwait(false);
         try
         {
+            if (_disposed)
+                return;
+
             EnsureNativeRuntimeExtracted();
 
             var (ggmlType, fileName, hfQuantFile, _) = GetModelInfo(tier);
@@ -166,8 +173,11 @@ public sealed class WhisperService : IDisposable
             if (_factory == null || _loadedTier != tier || _loadedGpuFlag != preferGpu)
             {
                 ModelStatusChanged?.Invoke($"Loading {tier} ({(preferGpu ? "Vulkan GPU" : "CPU")})…", null);
-                _processor?.Dispose();
-                _processor = null;
+                if (_processor != null)
+                {
+                    await _processor.DisposeAsync().ConfigureAwait(false);
+                    _processor = null;
+                }
                 _factory?.Dispose();
                 _factory = null;
 
@@ -197,7 +207,11 @@ public sealed class WhisperService : IDisposable
 
             if (_processor == null || !string.Equals(_loadedPrompt, tacticalPrompt, StringComparison.Ordinal))
             {
-                _processor?.Dispose();
+                if (_processor != null)
+                {
+                    await _processor.DisposeAsync().ConfigureAwait(false);
+                    _processor = null;
+                }
                 int threads = _activeGpuBackend
                     ? 2
                     : Math.Clamp(Environment.ProcessorCount / 4, 2, 4);
@@ -368,6 +382,9 @@ public sealed class WhisperService : IDisposable
                 await _modelLock.WaitAsync(token).ConfigureAwait(false);
                 try
                 {
+                    if (_disposed || _processor == null)
+                        break;
+
                     await foreach (var data in _processor.ProcessAsync(paddedSamples, token).ConfigureAwait(false))
                     {
                         if (!string.IsNullOrWhiteSpace(data.Text))
@@ -376,7 +393,7 @@ public sealed class WhisperService : IDisposable
                 }
                 finally
                 {
-                    _modelLock.Release();
+                    try { _modelLock.Release(); } catch (ObjectDisposedException) { }
                 }
                 sw.Stop();
 
@@ -470,11 +487,57 @@ public sealed class WhisperService : IDisposable
         return padded;
     }
 
+    public async ValueTask DisposeAsync()
+    {
+        if (_disposed)
+            return;
+
+        _disposed = true;
+        _queue.Writer.TryComplete();
+        try { _workerCts?.Cancel(); } catch { }
+
+        if (_workerTask != null)
+        {
+            try
+            {
+                await Task.WhenAny(_workerTask, Task.Delay(2500)).ConfigureAwait(false);
+            }
+            catch { }
+        }
+
+        bool lockTaken = false;
+        try
+        {
+            lockTaken = await _modelLock.WaitAsync(2000).ConfigureAwait(false);
+            var proc = Interlocked.Exchange(ref _processor, null);
+            if (proc != null)
+            {
+                try { await proc.DisposeAsync().ConfigureAwait(false); } catch { }
+            }
+
+            var fac = Interlocked.Exchange(ref _factory, null);
+            try { fac?.Dispose(); } catch { }
+        }
+        catch { }
+        finally
+        {
+            if (lockTaken)
+            {
+                try { _modelLock.Release(); } catch { }
+            }
+            try { _workerCts?.Dispose(); } catch { }
+        }
+    }
+
     public void Dispose()
     {
-        try { _workerCts?.Cancel(); } catch { }
-        _processor?.Dispose();
-        _factory?.Dispose();
-        _modelLock.Dispose();
+        if (_disposed)
+            return;
+
+        try
+        {
+            Task.Run(async () => await DisposeAsync().ConfigureAwait(false)).Wait(2500);
+        }
+        catch { }
     }
 }
