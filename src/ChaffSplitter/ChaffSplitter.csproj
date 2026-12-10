@@ -10,10 +10,14 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <AssemblyName>ChaffSplitter</AssemblyName>
     <RootNamespace>ChaffSplitter</RootNamespace>
-    <Version>2.0.3</Version>
+    <Version>2.0.4</Version>
     <Title>ChaffSplitter — Tactical Comms HUD &amp; Ear-Cup Splitter</Title>
     <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
   </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="ChaffSplitter.Tests" />
+  </ItemGroup>
 
   <ItemGroup>
     <PackageReference Include="NAudio" Version="2.2.1" />

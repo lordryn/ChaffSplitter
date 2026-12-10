@@ -7,7 +7,8 @@
 ## Core Capabilities
 
 - **Zero Virtual Cables Required:** Captures `SR-ClientRadio.exe` (and optionally Discord) directly via Windows 10/11 native WASAPI Per-Process Loopback — works seamlessly on multi-endpoint headsets (Astro A50 Game/Voice, SteelSeries Sonar, USB DACs) without re-routing audio devices.
-- **100% Local GPU Speech-to-Text (`Whisper.net` Vulkan):** Runs Whisper locally on NVIDIA, AMD, or Intel Arc GPUs via Vulkan (with automatic CPU fallback) and streams live mid-sentence text (`1.75s` updates) before PTT is released.
+- **100% Local GPU Speech-to-Text (`Whisper.net` Vulkan) + Game-Priority Pacing:** Runs Whisper locally out of the box on NVIDIA, AMD, or Intel Arc GPUs via Vulkan (with automatic CPU fallback), `BelowNormal` game-priority thread scheduling, and backpressure-aware live mid-sentence previews so Star Citizen frame times stay smooth.
+- **Optional Zero-VRAM Remote Whisper Offload (`/v1/audio/transcriptions`):** Optionally offload STT to any OpenAI-compatible Whisper endpoint — a 2nd PC / LAN server (`whisper.cpp`, `Speaches` / `faster-whisper-server`, `LocalAI`), an Org-shared relay, or a fast cloud endpoint (Groq `whisper-large-v3-turbo`, OpenAI) — unloading local GPU VRAM completely with automatic **Primary → Failover → Local Offline** fallback.
 - **One-Click Tactical Ear-Cup Separation:** Route **SRS Left / Discord Right** (or vice-versa) directly in the Windows Audio Session Mixer (`IChannelAudioVolume`) and automatically restore stereo balance on exit.
 - **Native API Caller ID (Zero Voice Training):**
   - **SRS Radio (`127.0.0.1:7080` / `:7082` UDP JSON):** Automatically reads the active transmitting pilot's callsign (`SentBy`) and radio/frequency (`[SRS·R1 251.0]`, `[SRS·R2 30.0]`, `[SRS·INT]`) directly from `SR-ClientRadio`'s built-in local EAM telemetry — **zero setup, zero OAuth, zero polling**.
@@ -22,12 +23,12 @@
 ## Privacy & Security Architecture
 
 ChaffSplitter is designed for security-conscious organizations:
-- **100% Offline Audio Processing:** Audio never leaves your machine. Whisper models are downloaded once directly from official HuggingFace `ggerganov/whisper.cpp` weights into `%LOCALAPPDATA%\ChaffSplitter\models\`.
+- **100% Offline Audio Processing by Default:** Out of the box, audio never leaves your machine. Whisper models are downloaded once directly from official HuggingFace `ggerganov/whisper.cpp` weights into `%LOCALAPPDATA%\ChaffSplitter\models\`. *(Audio is only sent to a remote `/v1/audio/transcriptions` URL if you explicitly switch Tab 3 from **Local Built-in Engine** to **Remote Whisper API**.)*
 - **Zero Screen Scraping / Zero Cloud Telemetry:** There are no external backend servers, analytics, telemetry beacons, or UI Automation window scrapers.
 - **Strictly Local Loopback Interfaces:**
   - SRS caller & frequency metadata is read passively from `SR-ClientRadio`'s standard localhost UDP datagrams (`127.0.0.1:7080` & `:7082` with `SO_REUSEADDR` so Stream Deck / flight panels can share the ports).
   - Optional Discord caller metadata uses Discord's official local desktop named pipe (`\\.\pipe\discord-ipc-0..9`) with OAuth2 PKCE (`S256`).
-- **Local Configuration Only:** Settings and squad rosters are stored locally in plain JSON under `%LOCALAPPDATA%\ChaffSplitter\`.
+- **Local Encrypted Credential Vault:** Settings and squad rosters are stored locally under `%LOCALAPPDATA%\ChaffSplitter\`, with Discord OAuth tokens, client secrets, and optional remote Whisper API keys encrypted at rest via Windows DPAPI (`CurrentUser`).
 
 ---
 

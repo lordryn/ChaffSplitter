@@ -85,11 +85,15 @@ public partial class MainWindow : Window
 
         _primaryPipeline = new AudioPipelineChannel(CommChannelKind.PrimarySrs, _whisperService.QueueWriter)
         {
-            SourceLabel = "SRS"
+            SourceLabel = "SRS",
+            ShouldDeferInterimSnapshot = () => _whisperService.ShouldDeferInterim,
+            DynamicInterimStepSamples = () => _whisperService.GetRecommendedInterimStepSamples()
         };
         _secondaryPipeline = new AudioPipelineChannel(CommChannelKind.Secondary, _whisperService.QueueWriter)
         {
-            SourceLabel = "DISC"
+            SourceLabel = "DISC",
+            ShouldDeferInterimSnapshot = () => _whisperService.ShouldDeferInterim,
+            DynamicInterimStepSamples = () => _whisperService.GetRecommendedInterimStepSamples()
         };
 
         WireEvents();
@@ -259,7 +263,7 @@ public partial class MainWindow : Window
         _srsTelemetry.Start();
         _discordIpc.StartBackgroundSupervisor();
         _whisperService.StartWorker();
-        _ = Task.Run(() => _whisperService.EnsureModelLoadedAsync(s.ModelTier, s.UseGpuAcceleration, s.TacticalVocabularyPrompt));
+        _ = Task.Run(() => _whisperService.ConfigureEngineAsync(s));
 
         _watchdogTimer = new DispatcherTimer
         {
@@ -341,7 +345,19 @@ public partial class MainWindow : Window
             ShowBadgesCheck.IsChecked = s.ShowChannelBadges;
             DropShadowCheck.IsChecked = s.EnableTextDropShadow;
 
+            EngineModeCombo.SelectedIndex = s.EngineMode == TranscriptionEngineMode.RemoteOpenAiCompatible ? 1 : 0;
+            RemoteOffloadPanel.Visibility = s.EngineMode == TranscriptionEngineMode.RemoteOpenAiCompatible
+                ? Visibility.Visible
+                : Visibility.Collapsed;
+            RemotePrimaryUrlInput.Text = s.RemotePrimaryEndpoint;
+            RemoteFailoverUrlInput.Text = s.RemoteFailoverEndpoint;
+            RemoteModelInput.Text = string.IsNullOrWhiteSpace(s.RemoteModelName) ? "whisper-1" : s.RemoteModelName;
+            RemoteApiKeyInput.Password = s.RemoteApiKey;
+            RemoteTimeoutInput.Text = $"{Math.Clamp(s.RemoteTimeoutMs, 900, 15000)}";
+            RemoteFallbackLocalCheck.IsChecked = s.RemoteFallbackToLocal;
+
             UseGpuCheck.IsChecked = s.UseGpuAcceleration;
+            LowImpactPriorityCheck.IsChecked = s.LowImpactGamePriority;
             InterimPreviewCheck.IsChecked = s.EnableLiveInterimPreview;
             ModelTierCombo.SelectedIndex = Math.Clamp((int)s.ModelTier, 0, 3);
             VadThresholdSlider.Value = s.VadThresholdDb;
@@ -352,7 +368,7 @@ public partial class MainWindow : Window
             DiscordRedirectUriInput.Text = string.IsNullOrWhiteSpace(s.DiscordRedirectUri)
                 ? "http://127.0.0.1/callback"
                 : s.DiscordRedirectUri;
-            DiscordClientSecretInput.Text = s.DiscordClientSecret;
+            DiscordClientSecretInput.Password = s.DiscordClientSecret;
 
             PriorityKeywordsBox.Text = string.Join(", ", s.PriorityKeywords);
             VocabPromptBox.Text = s.TacticalVocabularyPrompt;
@@ -1227,7 +1243,168 @@ public partial class MainWindow : Window
     private void ClearOverlayBtn_Click(object sender, RoutedEventArgs e) =>
         ClearAllOverlayFeeds();
 
-    // === Tab 3: Whisper AI & VAD Handlers ===
+    // === Tab 3: Whisper AI, Remote Offload & VAD Handlers ===
+
+    private void EngineModeCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_isLoadingUi || EngineModeCombo == null || RemoteOffloadPanel == null)
+            return;
+
+        var s = _settingsService.Current;
+        s.EngineMode = EngineModeCombo.SelectedIndex == 1
+            ? TranscriptionEngineMode.RemoteOpenAiCompatible
+            : TranscriptionEngineMode.Local;
+
+        RemoteOffloadPanel.Visibility = s.EngineMode == TranscriptionEngineMode.RemoteOpenAiCompatible
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+
+        PullRemoteFieldsIntoSettings(s);
+        _settingsService.Save();
+        _ = Task.Run(() => _whisperService.ConfigureEngineAsync(s));
+    }
+
+    private void PullRemoteFieldsIntoSettings(AppSettings s)
+    {
+        if (RemotePrimaryUrlInput == null)
+            return;
+
+        s.RemotePrimaryEndpoint = RemotePrimaryUrlInput.Text.Trim();
+        s.RemoteFailoverEndpoint = RemoteFailoverUrlInput.Text.Trim();
+        s.RemoteModelName = string.IsNullOrWhiteSpace(RemoteModelInput.Text)
+            ? "whisper-1"
+            : RemoteModelInput.Text.Trim();
+        s.RemoteApiKey = RemoteApiKeyInput.Password.Trim();
+        if (int.TryParse(RemoteTimeoutInput.Text.Trim(), out int parsedTimeout))
+            s.RemoteTimeoutMs = Math.Clamp(parsedTimeout, 900, 15000);
+        s.RemoteFallbackToLocal = RemoteFallbackLocalCheck.IsChecked == true;
+    }
+
+    private void RemotePresetLan_Click(object sender, RoutedEventArgs e)
+    {
+        if (string.IsNullOrWhiteSpace(RemotePrimaryUrlInput.Text))
+            RemotePrimaryUrlInput.Text = "http://whisper-host.local:8000/v1";
+        if (string.IsNullOrWhiteSpace(RemoteModelInput.Text))
+            RemoteModelInput.Text = "whisper-1";
+        RemoteTimeoutInput.Text = "3500";
+        RemoteTestStatusText.Foreground = UnlockedHudBrush;
+        RemoteTestStatusText.Text = "Template filled — replace hostname/IP with your LAN server and click ⚡ Test Endpoints.";
+    }
+
+    private void RemotePresetWhisperCpp_Click(object sender, RoutedEventArgs e)
+    {
+        if (string.IsNullOrWhiteSpace(RemotePrimaryUrlInput.Text))
+            RemotePrimaryUrlInput.Text = "http://whisper-host.local:8080/inference";
+        RemoteModelInput.Text = "whisper-1";
+        RemoteTimeoutInput.Text = "3500";
+        RemoteTestStatusText.Foreground = UnlockedHudBrush;
+        RemoteTestStatusText.Text = "whisper.cpp template filled — set your host/port and click ⚡ Test Endpoints.";
+    }
+
+    private void RemotePresetGroq_Click(object sender, RoutedEventArgs e)
+    {
+        RemotePrimaryUrlInput.Text = "https://api.groq.com/openai/v1";
+        RemoteModelInput.Text = "whisper-large-v3-turbo";
+        RemoteTimeoutInput.Text = "4000";
+        RemoteTestStatusText.Foreground = UnlockedHudBrush;
+        RemoteTestStatusText.Text = "Groq Turbo configured — paste your Groq API Key above and click ⚡ Test Endpoints.";
+    }
+
+    private void RemoteFallbackLocalCheck_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_isLoadingUi) return;
+        var s = _settingsService.Current;
+        s.RemoteFallbackToLocal = RemoteFallbackLocalCheck.IsChecked == true;
+        _settingsService.Save();
+    }
+
+    private void SaveRemoteBtn_Click(object sender, RoutedEventArgs e)
+    {
+        var s = _settingsService.Current;
+        PullRemoteFieldsIntoSettings(s);
+        RemoteTimeoutInput.Text = $"{s.RemoteTimeoutMs}";
+        _settingsService.Save();
+        _ = Task.Run(() => _whisperService.ConfigureEngineAsync(s));
+
+        RemoteTestStatusText.Foreground = ConnectedBrush;
+        RemoteTestStatusText.Text = "Saved remote Whisper offload settings.";
+    }
+
+    private async void TestRemoteBtn_Click(object sender, RoutedEventArgs e)
+    {
+        var s = _settingsService.Current;
+        PullRemoteFieldsIntoSettings(s);
+        RemoteTimeoutInput.Text = $"{s.RemoteTimeoutMs}";
+        _settingsService.Save();
+
+        TestRemoteBtn.IsEnabled = false;
+        RemoteTestStatusText.Foreground = UnlockedHudBrush;
+        RemoteTestStatusText.Text = "Probing remote Whisper endpoint(s)…";
+
+        try
+        {
+            var primaryRes = await _whisperService.TestRemoteEndpointAsync(
+                s.RemotePrimaryEndpoint,
+                s.RemoteModelName,
+                s.RemoteApiKey,
+                s.RemoteTimeoutMs);
+
+            string? failoverSummary = null;
+            bool failoverOk = false;
+            if (!string.IsNullOrWhiteSpace(s.RemoteFailoverEndpoint))
+            {
+                var failoverRes = await _whisperService.TestRemoteEndpointAsync(
+                    s.RemoteFailoverEndpoint,
+                    s.RemoteModelName,
+                    s.RemoteApiKey,
+                    s.RemoteTimeoutMs);
+                failoverOk = failoverRes.Success;
+                failoverSummary = failoverRes.Success
+                    ? $"Failover OK ({failoverRes.EndpointLabel} · {failoverRes.ElapsedMs}ms)"
+                    : $"Failover err ({failoverRes.ErrorMessage})";
+            }
+
+            if (primaryRes.Success)
+            {
+                RemoteTestStatusText.Foreground = ConnectedBrush;
+                string msg = $"✓ Primary OK ({primaryRes.EndpointLabel} · {primaryRes.ElapsedMs}ms)";
+                if (failoverSummary != null)
+                    msg += $" | {failoverSummary}";
+                RemoteTestStatusText.Text = msg;
+                _ = Task.Run(() => _whisperService.ConfigureEngineAsync(s));
+            }
+            else if (failoverOk && failoverSummary != null)
+            {
+                RemoteTestStatusText.Foreground = StandbyBrush;
+                RemoteTestStatusText.Text = $"Primary unreachable ({primaryRes.ErrorMessage}) | ✓ {failoverSummary}";
+                _ = Task.Run(() => _whisperService.ConfigureEngineAsync(s));
+            }
+            else
+            {
+                RemoteTestStatusText.Foreground = StandbyBrush;
+                string err = $"✕ Primary failed: {primaryRes.ErrorMessage}";
+                if (failoverSummary != null)
+                    err += $" | {failoverSummary}";
+                RemoteTestStatusText.Text = err;
+            }
+        }
+        finally
+        {
+            TestRemoteBtn.IsEnabled = true;
+        }
+    }
+
+    private void LowImpactToggle_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_isLoadingUi) return;
+        var s = _settingsService.Current;
+        s.LowImpactGamePriority = LowImpactPriorityCheck.IsChecked == true;
+        _settingsService.Save();
+        if (s.EngineMode == TranscriptionEngineMode.Local)
+        {
+            _ = Task.Run(() => _whisperService.EnsureModelLoadedAsync(s.ModelTier, s.UseGpuAcceleration, s.TacticalVocabularyPrompt));
+        }
+    }
 
     private void AccelToggle_Changed(object sender, RoutedEventArgs e)
     {
@@ -1235,7 +1412,10 @@ public partial class MainWindow : Window
         var s = _settingsService.Current;
         s.UseGpuAcceleration = UseGpuCheck.IsChecked == true;
         _settingsService.Save();
-        _ = Task.Run(() => _whisperService.EnsureModelLoadedAsync(s.ModelTier, s.UseGpuAcceleration, s.TacticalVocabularyPrompt));
+        if (s.EngineMode == TranscriptionEngineMode.Local)
+        {
+            _ = Task.Run(() => _whisperService.EnsureModelLoadedAsync(s.ModelTier, s.UseGpuAcceleration, s.TacticalVocabularyPrompt));
+        }
     }
 
     private void InterimToggle_Changed(object sender, RoutedEventArgs e)
@@ -1253,7 +1433,10 @@ public partial class MainWindow : Window
         var s = _settingsService.Current;
         s.ModelTier = (WhisperModelTier)Math.Clamp(ModelTierCombo.SelectedIndex, 0, 3);
         _settingsService.Save();
-        _ = Task.Run(() => _whisperService.EnsureModelLoadedAsync(s.ModelTier, s.UseGpuAcceleration, s.TacticalVocabularyPrompt));
+        if (s.EngineMode == TranscriptionEngineMode.Local)
+        {
+            _ = Task.Run(() => _whisperService.EnsureModelLoadedAsync(s.ModelTier, s.UseGpuAcceleration, s.TacticalVocabularyPrompt));
+        }
     }
 
     private void ReloadModelBtn_Click(object sender, RoutedEventArgs e)
@@ -1301,13 +1484,22 @@ public partial class MainWindow : Window
         s.TacticalVocabularyPrompt = VocabPromptBox.Text.Trim();
         _settingsService.Save();
 
-        _ = Task.Run(() => _whisperService.EnsureModelLoadedAsync(s.ModelTier, s.UseGpuAcceleration, s.TacticalVocabularyPrompt));
+        if (s.EngineMode == TranscriptionEngineMode.Local)
+        {
+            _ = Task.Run(() => _whisperService.EnsureModelLoadedAsync(s.ModelTier, s.UseGpuAcceleration, s.TacticalVocabularyPrompt));
+        }
         EngineFooterStatus.Text = $"Saved {s.PriorityKeywords.Count} priority keywords & updated Star Citizen vocabulary prompt.";
     }
 
     // === Tab 4: Caller ID & Squad Roster Handlers ===
 
-    private void DiscordIpcCredentials_Changed(object sender, TextChangedEventArgs e)
+    private void DiscordIpcCredentials_Changed(object sender, TextChangedEventArgs e) =>
+        PersistDiscordIpcCredentialsFromUi();
+
+    private void DiscordIpcSecret_PasswordChanged(object sender, RoutedEventArgs e) =>
+        PersistDiscordIpcCredentialsFromUi();
+
+    private void PersistDiscordIpcCredentialsFromUi()
     {
         if (_isLoadingUi) return;
         var s = _settingsService.Current;
@@ -1315,7 +1507,7 @@ public partial class MainWindow : Window
         s.DiscordRedirectUri = string.IsNullOrWhiteSpace(DiscordRedirectUriInput.Text)
             ? "http://127.0.0.1/callback"
             : DiscordRedirectUriInput.Text.Trim();
-        s.DiscordClientSecret = DiscordClientSecretInput.Text.Trim();
+        s.DiscordClientSecret = DiscordClientSecretInput.Password.Trim();
         _settingsService.Save();
     }
 
@@ -1326,7 +1518,7 @@ public partial class MainWindow : Window
         s.DiscordRedirectUri = string.IsNullOrWhiteSpace(DiscordRedirectUriInput.Text)
             ? "http://127.0.0.1/callback"
             : DiscordRedirectUriInput.Text.Trim();
-        s.DiscordClientSecret = DiscordClientSecretInput.Text.Trim();
+        s.DiscordClientSecret = DiscordClientSecretInput.Password.Trim();
         _settingsService.Save();
 
         if (string.IsNullOrWhiteSpace(s.DiscordClientId))

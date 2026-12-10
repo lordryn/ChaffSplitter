@@ -52,6 +52,16 @@
             <Setter Property="Padding" Value="8,5"/>
             <Setter Property="FontSize" Value="12.5"/>
         </Style>
+
+        <Style x:Key="DarkPasswordBox" TargetType="PasswordBox">
+            <Setter Property="Background" Value="#0E1620"/>
+            <Setter Property="Foreground" Value="#E9ECEF"/>
+            <Setter Property="CaretBrush" Value="#22B8CF"/>
+            <Setter Property="BorderBrush" Value="#2A3E54"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="Padding" Value="8,5"/>
+            <Setter Property="FontSize" Value="12.5"/>
+        </Style>
     </Window.Resources>
 
     <Grid Margin="16">
@@ -575,14 +585,171 @@
                     <StackPanel>
                         <Border Background="#0F1720" BorderBrush="#24384D" BorderThickness="1" CornerRadius="6" Padding="14" Margin="0,0,0,12">
                             <StackPanel>
-                                <TextBlock Text="Local Speech-to-Text Engine (100% Offline Vulkan GPU + CPU Fallback)" FontWeight="Bold" FontSize="13.5" Foreground="#99E9F2" Margin="0,0,0,9"/>
+                                <TextBlock Text="Speech-to-Text Engine (100% Offline Built-in Default + Optional Zero-Lag Remote Offload)" FontWeight="Bold" FontSize="13.5" Foreground="#99E9F2" Margin="0,0,0,9"/>
+
+                                <!-- Engine Mode Selector -->
+                                <Grid Margin="0,0,0,10">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="105"/>
+                                        <ColumnDefinition Width="*"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Grid.Column="0" Text="STT Mode:" VerticalAlignment="Center" Foreground="#ADB5BD"/>
+                                    <ComboBox x:Name="EngineModeCombo"
+                                              Grid.Column="1"
+                                              Height="30"
+                                              SelectionChanged="EngineModeCombo_SelectionChanged">
+                                        <ComboBoxItem Content="Local Built-in Engine — 100% Offline Vulkan GPU / CPU (Zero Setup · Default)"/>
+                                        <ComboBoxItem Content="Remote Whisper API — 0 MB Local VRAM (LAN Server / Org Node / Groq / OpenAI)"/>
+                                    </ComboBox>
+                                </Grid>
+
+                                <!-- Collapsible Remote Offload Configuration Card -->
+                                <Border x:Name="RemoteOffloadPanel"
+                                        Visibility="Collapsed"
+                                        Background="#132030"
+                                        BorderBrush="#2A4460"
+                                        BorderThickness="1"
+                                        CornerRadius="6"
+                                        Padding="12,10"
+                                        Margin="0,0,0,12">
+                                    <StackPanel>
+                                        <DockPanel Margin="0,0,0,8">
+                                            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                                                <TextBlock Text="Quick Templates:" FontSize="11" Foreground="#8FA3B8" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                                                <Button Content="LAN Server (:8000)"
+                                                        Style="{StaticResource TacticalButton}"
+                                                        Padding="8,2"
+                                                        FontSize="11"
+                                                        Margin="0,0,5,0"
+                                                        ToolTip="OpenAI-compatible self-hosted LAN server (Speaches / faster-whisper / Orion / LiteLLM)"
+                                                        Click="RemotePresetLan_Click"/>
+                                                <Button Content="whisper.cpp (:8080)"
+                                                        Style="{StaticResource TacticalButton}"
+                                                        Padding="8,2"
+                                                        FontSize="11"
+                                                        Margin="0,0,5,0"
+                                                        ToolTip="whisper.cpp native server (/inference or /v1/audio/transcriptions)"
+                                                        Click="RemotePresetWhisperCpp_Click"/>
+                                                <Button Content="Groq Cloud Turbo"
+                                                        Style="{StaticResource TacticalButton}"
+                                                        Padding="8,2"
+                                                        FontSize="11"
+                                                        ToolTip="Zero-homelab cloud offload using Groq's ultra-fast whisper-large-v3-turbo endpoint"
+                                                        Click="RemotePresetGroq_Click"/>
+                                            </StackPanel>
+                                            <TextBlock Text="Remote OpenAI-Compatible Whisper Offload (/v1/audio/transcriptions)"
+                                                       FontWeight="Bold"
+                                                       FontSize="12.5"
+                                                       Foreground="#66D9E8"
+                                                       VerticalAlignment="Center"/>
+                                        </DockPanel>
+
+                                        <Grid Margin="0,0,0,7">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="115"/>
+                                                <ColumnDefinition Width="*"/>
+                                                <ColumnDefinition Width="105"/>
+                                                <ColumnDefinition Width="*"/>
+                                            </Grid.ColumnDefinitions>
+                                            <TextBlock Grid.Column="0" Text="Primary API URL:" VerticalAlignment="Center" Foreground="#DEE2E6" FontSize="12"/>
+                                            <TextBox x:Name="RemotePrimaryUrlInput"
+                                                     Grid.Column="1"
+                                                     Style="{StaticResource DarkTextBox}"
+                                                     FontFamily="Consolas"
+                                                     FontSize="11.5"
+                                                     Margin="0,0,12,0"
+                                                     ToolTip="Primary OpenAI-compatible base URL (e.g. http://whisper-lan:8000/v1 or https://api.groq.com/openai/v1)"/>
+                                            <TextBlock Grid.Column="2" Text="Failover URL:" VerticalAlignment="Center" Foreground="#8FA3B8" FontSize="12"/>
+                                            <TextBox x:Name="RemoteFailoverUrlInput"
+                                                     Grid.Column="3"
+                                                     Style="{StaticResource DarkTextBox}"
+                                                     FontFamily="Consolas"
+                                                     FontSize="11.5"
+                                                     ToolTip="Optional secondary/backup Whisper URL if Primary is unreachable"/>
+                                        </Grid>
+
+                                        <Grid Margin="0,0,0,9">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="115"/>
+                                                <ColumnDefinition Width="185"/>
+                                                <ColumnDefinition Width="105"/>
+                                                <ColumnDefinition Width="*"/>
+                                                <ColumnDefinition Width="95"/>
+                                                <ColumnDefinition Width="72"/>
+                                            </Grid.ColumnDefinitions>
+                                            <TextBlock Grid.Column="0" Text="Model Name:" VerticalAlignment="Center" Foreground="#DEE2E6" FontSize="12"/>
+                                            <TextBox x:Name="RemoteModelInput"
+                                                     Grid.Column="1"
+                                                     Style="{StaticResource DarkTextBox}"
+                                                     FontFamily="Consolas"
+                                                     FontSize="11.5"
+                                                     Margin="0,0,12,0"
+                                                     ToolTip="Model identifier (e.g. whisper-1, whisper-large-v3-turbo, Systran/faster-whisper-small.en)"/>
+                                            <TextBlock Grid.Column="2" Text="API Key (opt):" VerticalAlignment="Center" Foreground="#8FA3B8" FontSize="12"/>
+                                            <PasswordBox x:Name="RemoteApiKeyInput"
+                                                         Grid.Column="3"
+                                                         Style="{StaticResource DarkPasswordBox}"
+                                                         PasswordChar="•"
+                                                         FontFamily="Consolas"
+                                                         FontSize="11.5"
+                                                         Margin="0,0,12,0"
+                                                         ToolTip="Optional Bearer token (DPAPI-encrypted at rest; HTTPS enforced for non-loopback endpoints)"/>
+                                            <TextBlock Grid.Column="4" Text="Timeout (ms):" VerticalAlignment="Center" Foreground="#8FA3B8" FontSize="11.5"/>
+                                            <TextBox x:Name="RemoteTimeoutInput"
+                                                     Grid.Column="5"
+                                                     Style="{StaticResource DarkTextBox}"
+                                                     FontFamily="Consolas"
+                                                     FontSize="11.5"
+                                                     ToolTip="Per-endpoint request timeout in milliseconds before failing over (900 - 15000)"/>
+                                        </Grid>
+
+                                        <DockPanel LastChildFill="True">
+                                            <CheckBox x:Name="RemoteFallbackLocalCheck"
+                                                      DockPanel.Dock="Left"
+                                                      Content="Auto-fallback to Local Whisper if remote endpoints go offline"
+                                                      Margin="0,0,14,0"
+                                                      Checked="RemoteFallbackLocalCheck_Changed"
+                                                      Unchecked="RemoteFallbackLocalCheck_Changed"/>
+
+                                            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                                                <Button x:Name="TestRemoteBtn"
+                                                        Content="⚡ Test Endpoints"
+                                                        Style="{StaticResource TacticalButton}"
+                                                        Background="#15AABF"
+                                                        Foreground="#061017"
+                                                        Padding="10,4"
+                                                        Margin="0,0,6,0"
+                                                        Click="TestRemoteBtn_Click"/>
+                                                <Button Content="Save Offload"
+                                                        Style="{StaticResource TacticalButton}"
+                                                        Padding="10,4"
+                                                        Click="SaveRemoteBtn_Click"/>
+                                            </StackPanel>
+
+                                            <TextBlock x:Name="RemoteTestStatusText"
+                                                       Text="Unloads local GPU VRAM while remote endpoint is active."
+                                                       FontFamily="Consolas"
+                                                       FontSize="11"
+                                                       Foreground="#8FA3B8"
+                                                       VerticalAlignment="Center"
+                                                       TextTrimming="CharacterEllipsis"
+                                                       ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
+                                        </DockPanel>
+                                    </StackPanel>
+                                </Border>
 
                                 <WrapPanel Margin="0,0,0,10">
                                     <CheckBox x:Name="UseGpuCheck"
-                                              Content="⚡ Enable Vulkan GPU Acceleration (NVIDIA / AMD / Intel Arc)"
-                                              Margin="0,0,24,6"
+                                              Content="⚡ Enable Local Vulkan GPU Acceleration"
+                                              Margin="0,0,20,6"
                                               Checked="AccelToggle_Changed"
                                               Unchecked="AccelToggle_Changed"/>
+                                    <CheckBox x:Name="LowImpactPriorityCheck"
+                                              Content="🛡 Game-Priority Mode (yields CPU/GPU &amp; paces interim bursts)"
+                                              Margin="0,0,20,6"
+                                              ToolTip="Runs local Whisper on BelowNormal thread priority and skips overlapping interim previews to prevent Star Citizen frame hitches"
+                                              Checked="LowImpactToggle_Changed"
+                                              Unchecked="LowImpactToggle_Changed"/>
                                     <CheckBox x:Name="InterimPreviewCheck"
                                               Content="Stream live mid-sentence text before speaker releases PTT"
                                               Margin="0,0,0,6"
@@ -596,7 +763,7 @@
                                         <ColumnDefinition Width="*"/>
                                         <ColumnDefinition Width="Auto"/>
                                     </Grid.ColumnDefinitions>
-                                    <TextBlock Grid.Column="0" Text="Voice Model:" VerticalAlignment="Center" Margin="0,0,12,0" Foreground="#ADB5BD"/>
+                                    <TextBlock Grid.Column="0" Text="Local Model:" VerticalAlignment="Center" Margin="0,0,12,0" Foreground="#ADB5BD"/>
                                     <ComboBox x:Name="ModelTierCombo"
                                               Grid.Column="1"
                                               Height="30"
@@ -607,7 +774,7 @@
                                         <ComboBoxItem Content="Large-v3-Turbo (~547 MB) — Maximum fleet-command accuracy on RTX GPUs"/>
                                     </ComboBox>
                                     <Button Grid.Column="2"
-                                            Content="Load / Verify Model"
+                                            Content="Load / Verify Local"
                                             Style="{StaticResource TacticalButton}"
                                             Margin="10,0,0,0"
                                             Click="ReloadModelBtn_Click"/>
@@ -788,13 +955,14 @@
                                                          Padding="5,2"
                                                          TextChanged="DiscordIpcCredentials_Changed"/>
                                                 <TextBlock Grid.Column="4" Text="Secret (opt):" VerticalAlignment="Center" Foreground="#8FA3B8" FontSize="11" Margin="10,0,6,0"/>
-                                                <TextBox x:Name="DiscordClientSecretInput"
-                                                         Grid.Column="5"
-                                                         Style="{StaticResource DarkTextBox}"
-                                                         FontFamily="Consolas"
-                                                         FontSize="11"
-                                                         Padding="5,2"
-                                                         TextChanged="DiscordIpcCredentials_Changed"/>
+                                                <PasswordBox x:Name="DiscordClientSecretInput"
+                                                             Grid.Column="5"
+                                                             Style="{StaticResource DarkPasswordBox}"
+                                                             PasswordChar="•"
+                                                             FontFamily="Consolas"
+                                                             FontSize="11"
+                                                             Padding="5,2"
+                                                             PasswordChanged="DiscordIpcSecret_PasswordChanged"/>
                                                 <Button Grid.Column="6"
                                                         Content="↗ Dev Portal"
                                                         Style="{StaticResource TacticalButton}"

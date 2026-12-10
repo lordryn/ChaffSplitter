@@ -72,6 +72,10 @@ public sealed class AudioPipelineChannel : IDisposable
     public bool EnableLiveInterimPreview { get; set; } = true;
     public string SourceLabel { get; set; } = "SRS";
 
+    // Optional backpressure callbacks to prevent mid-sentence GPU/CPU queue pile-ups
+    public Func<bool>? ShouldDeferInterimSnapshot { get; set; }
+    public Func<int>? DynamicInterimStepSamples { get; set; }
+
     public AudioTargetInfo? CurrentTarget { get; private set; }
     public bool IsRunning { get; private set; }
     public bool IsInActiveSpeech => _inSpeech;
@@ -332,7 +336,7 @@ public sealed class AudioPipelineChannel : IDisposable
                 _silenceSamplesAccum = 0;
                 _currentUtteranceId = Guid.NewGuid();
                 _utteranceStart = DateTime.Now;
-                _nextInterimSampleMark = InterimStepSamples;
+                _nextInterimSampleMark = GetEffectiveInterimStepSamples();
                 _activeBuffer.Clear();
 
                 if (_preRollFilled > 0)
@@ -375,10 +379,24 @@ public sealed class AudioPipelineChannel : IDisposable
             }
             else if (EnableLiveInterimPreview && _activeBuffer.Count >= _nextInterimSampleMark)
             {
-                _nextInterimSampleMark += InterimStepSamples;
-                EmitInterimSnapshot();
+                if (ShouldDeferInterimSnapshot?.Invoke() == true)
+                {
+                    // Engine is mid-inference; defer interim preview by 400ms instead of piling onto GPU queue
+                    _nextInterimSampleMark = _activeBuffer.Count + (SampleRate * 400 / 1000);
+                }
+                else
+                {
+                    _nextInterimSampleMark = _activeBuffer.Count + GetEffectiveInterimStepSamples();
+                    EmitInterimSnapshot();
+                }
             }
         }
+    }
+
+    private int GetEffectiveInterimStepSamples()
+    {
+        int dynamicStep = DynamicInterimStepSamples?.Invoke() ?? InterimStepSamples;
+        return Math.Clamp(dynamicStep, SampleRate * 1400 / 1000, SampleRate * 4500 / 1000);
     }
 
     private void EmitInterimSnapshot()

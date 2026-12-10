@@ -9,6 +9,7 @@ using System.Net.Http;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -23,8 +24,13 @@ public readonly record struct DiscordIpcAttribution(
 internal sealed class StoredDiscordToken
 {
     public string ClientId { get; set; } = string.Empty;
+
+    [JsonConverter(typeof(DpapiSecretJsonConverter))]
     public string AccessToken { get; set; } = string.Empty;
+
+    [JsonConverter(typeof(DpapiSecretJsonConverter))]
     public string RefreshToken { get; set; } = string.Empty;
+
     public DateTime ExpiresAtUtc { get; set; }
 }
 
@@ -1059,22 +1065,52 @@ public sealed class DiscordIpcSpeakerService : IDisposable
         return false;
     }
 
-    private static StoredDiscordToken? LoadSavedToken()
+    internal static StoredDiscordToken? LoadOrMigrateSavedToken(string? customPath = null) =>
+        LoadSavedToken(customPath);
+
+    internal static void SaveTokenToPath(StoredDiscordToken record, string? customPath = null) =>
+        SaveToken(record, customPath);
+
+    private static StoredDiscordToken? LoadSavedToken(string? customPath = null)
     {
+        string path = string.IsNullOrWhiteSpace(customPath) ? TokenFilePath : customPath;
         try
         {
-            if (File.Exists(TokenFilePath))
-                return JsonSerializer.Deserialize<StoredDiscordToken>(File.ReadAllText(TokenFilePath), JsonOpts);
+            if (File.Exists(path))
+            {
+                string json = File.ReadAllText(path);
+                bool hadPlaintextTokens = DpapiSecretProtector.JsonHasPlaintextSecrets(
+                    json,
+                    nameof(StoredDiscordToken.AccessToken),
+                    nameof(StoredDiscordToken.RefreshToken));
+
+                var record = JsonSerializer.Deserialize<StoredDiscordToken>(json, JsonOpts);
+                if (record != null && hadPlaintextTokens)
+                {
+                    // Transparently migrate existing plaintext tokens on disk to DPAPI immediately
+                    SaveToken(record, path);
+                }
+
+                return record;
+            }
         }
         catch { }
         return null;
     }
 
-    private static void SaveToken(StoredDiscordToken record)
+    private static void SaveToken(StoredDiscordToken record, string? customPath = null)
     {
+        string path = string.IsNullOrWhiteSpace(customPath) ? TokenFilePath : customPath;
         try
         {
-            File.WriteAllText(TokenFilePath, JsonSerializer.Serialize(record, JsonOpts));
+            string? dir = Path.GetDirectoryName(path);
+            if (!string.IsNullOrEmpty(dir))
+                Directory.CreateDirectory(dir);
+
+            string json = JsonSerializer.Serialize(record, JsonOpts);
+            string tmpPath = path + ".tmp";
+            File.WriteAllText(tmpPath, json);
+            File.Move(tmpPath, path, overwrite: true);
         }
         catch { }
     }

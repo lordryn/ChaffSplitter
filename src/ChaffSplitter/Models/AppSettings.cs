@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using System.Text.Json.Serialization;
+using ChaffSplitter.Services;
 
 namespace ChaffSplitter.Models;
 
@@ -16,6 +18,12 @@ public enum WhisperModelTier
     BaseEn = 1,
     SmallEn = 2,
     LargeV3Turbo = 3
+}
+
+public enum TranscriptionEngineMode
+{
+    Local = 0,
+    RemoteOpenAiCompatible = 1
 }
 
 public enum HudSplitMode
@@ -57,6 +65,8 @@ public class AppSettings
     // Discord Local IPC Credentials (Optional — for [DISC] Caller ID)
     public string DiscordClientId { get; set; } = DefaultDiscordClientId;
     public string DiscordRedirectUri { get; set; } = "http://127.0.0.1/callback";
+
+    [JsonConverter(typeof(DpapiSecretJsonConverter))]
     public string DiscordClientSecret { get; set; } = string.Empty;
 
     // Overlay Window Geometry & Behavior
@@ -100,7 +110,18 @@ public class AppSettings
 
     public string PriorityAlertColorHex { get; set; } = "#FF922B";
 
-    // Transcription, GPU Acceleration & VAD
+    // Transcription, GPU Acceleration, Optional Remote Offload & VAD
+    public TranscriptionEngineMode EngineMode { get; set; } = TranscriptionEngineMode.Local;
+    public string RemotePrimaryEndpoint { get; set; } = string.Empty;
+    public string RemoteFailoverEndpoint { get; set; } = string.Empty;
+    public string RemoteModelName { get; set; } = "whisper-1";
+
+    [JsonConverter(typeof(DpapiSecretJsonConverter))]
+    public string RemoteApiKey { get; set; } = string.Empty;
+    public int RemoteTimeoutMs { get; set; } = 3500;
+    public bool RemoteFallbackToLocal { get; set; } = true;
+    public bool LowImpactGamePriority { get; set; } = true;
+
     public WhisperModelTier ModelTier { get; set; } = WhisperModelTier.SmallEn;
     public bool UseGpuAcceleration { get; set; } = true;
     public bool EnableLiveInterimPreview { get; set; } = true;

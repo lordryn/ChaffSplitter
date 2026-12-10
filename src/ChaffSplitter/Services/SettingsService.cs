@@ -12,6 +12,15 @@ public sealed class SettingsService
         WriteIndented = true
     };
 
+    private readonly string _settingsFilePath;
+
+    public SettingsService(string? customSettingsFilePath = null)
+    {
+        _settingsFilePath = string.IsNullOrWhiteSpace(customSettingsFilePath)
+            ? SettingsFilePath
+            : customSettingsFilePath;
+    }
+
     public static string AppDataFolder
     {
         get
@@ -44,13 +53,18 @@ public sealed class SettingsService
     {
         try
         {
-            if (File.Exists(SettingsFilePath))
+            if (File.Exists(_settingsFilePath))
             {
-                var json = File.ReadAllText(SettingsFilePath);
+                var json = File.ReadAllText(_settingsFilePath);
+                bool hasPlaintextSecrets = DpapiSecretProtector.JsonHasPlaintextSecrets(
+                    json,
+                    nameof(AppSettings.RemoteApiKey),
+                    nameof(AppSettings.DiscordClientSecret));
+
                 var loaded = JsonSerializer.Deserialize<AppSettings>(json, JsonOptions);
                 if (loaded != null)
                 {
-                    bool migrated = false;
+                    bool migrated = hasPlaintextSecrets;
                     if (loaded.SilenceSplitMs < 340)
                     {
                         loaded.SilenceSplitMs = 420;
@@ -90,8 +104,14 @@ public sealed class SettingsService
     {
         try
         {
+            var dir = Path.GetDirectoryName(_settingsFilePath);
+            if (!string.IsNullOrEmpty(dir))
+                Directory.CreateDirectory(dir);
+
             var json = JsonSerializer.Serialize(Current, JsonOptions);
-            File.WriteAllText(SettingsFilePath, json);
+            var tmpPath = _settingsFilePath + ".tmp";
+            File.WriteAllText(tmpPath, json);
+            File.Move(tmpPath, _settingsFilePath, overwrite: true);
             SettingsChanged?.Invoke(Current);
         }
         catch
